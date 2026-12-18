@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta name="dfr-build" content="37">
+<meta name="dfr-build" content="38">
 
 <script>
 (function () {
@@ -516,6 +516,14 @@ html.dark .sr-auto{background:rgba(22,28,26,.72) !important}
   box-shadow:inset 0 1px 0 var(--lg-hi) !important;
 }
 </style>
+<script>
+(function () {
+  if (new URLSearchParams(location.search).get('qaadmin') === '1') {
+    window.__DFR_QA_ADMIN_PREVIEW = true;
+    window.__DFR_PREVIEW = true;
+  }
+})();
+</script>
 </head>
 
 
@@ -1984,7 +1992,7 @@ Error generating stack: `+a.message+`
             cl,
           );
         }),
-        (0, h.jsx)("p", { className: "sr-note", style: { marginTop: "10px", opacity: 0.55, fontSize: "11px" }, children: "build 37" }),
+        (0, h.jsx)("p", { className: "sr-note", style: { marginTop: "10px", opacity: 0.55, fontSize: "11px" }, children: "build 38" }),
       ],
     });
   }
@@ -2261,6 +2269,104 @@ Error generating stack: `+a.message+`
       pailnames: ["IQF CARTON TOMATO", "IQF CARTON STRAWBERRY"],
       machines: ["Evaporator", "Pasteurization", "Filler", "Extraction", "Mixer", "Bag in Box", "Other machine"],
     };
+  function dfrSaveErrorText(err) {
+    var code = err && err.code;
+    if (!code && err && err.name === 'TypeError') code = 'NETWORK_ERROR';
+    if (!code && err && err.name === 'AbortError') code = 'REQUEST_TIMEOUT';
+    if (!code) code = err && err.status ? 'HTTP_' + err.status : 'UNKNOWN_ERROR';
+    var status = err && err.status ? ' (HTTP ' + err.status + ')' : '';
+    return 'Save failed. The change was not saved. Error code: ' + code + status + '.';
+  }
+
+  function qaPreviewBackfill(records) {
+    var rows = (Array.isArray(records) ? records : []).filter(function (r) {
+      var d = String(r && r.date || '').slice(0, 10);
+      return /^\d{4}-\d{2}-\d{2}$/.test(d) && d < '2026-12-15';
+    });
+    var key = 'dfrtest.qa.preview.sentids.v1';
+    var resetToken = new URLSearchParams(location.search).get('qa_reset') || '';
+    var resetKey = 'dfrtest.qa.preview.reset.' + resetToken;
+    if (resetToken && !sessionStorage.getItem(resetKey)) {
+      localStorage.setItem(key, JSON.stringify(rows.length ? [String(rows[0].docId)] : []));
+      sessionStorage.setItem(resetKey, '1');
+    }
+    var sentIds = [];
+    try { sentIds = JSON.parse(localStorage.getItem(key) || '[]'); } catch (e) { sentIds = []; }
+    if (!Array.isArray(sentIds)) sentIds = [];
+    var result = { total: rows.length, sent: 0, skipped: 0, failed: 0 };
+    var failId = rows.length ? String(rows[rows.length - 1].docId) : '';
+    rows.forEach(function (rec) {
+      var id = String(rec.docId || '');
+      if (sentIds.indexOf(id) >= 0) { result.skipped++; return; }
+      if (new URLSearchParams(location.search).get('qa_fail') === '1' && id === failId) { result.failed++; return; }
+      sentIds.push(id); result.sent++;
+    });
+    try { localStorage.setItem(key, JSON.stringify(sentIds.slice(-50))); } catch (e) {}
+    return new Promise(function (resolve) { setTimeout(function () { resolve(result); }, 350); });
+  }
+
+  function DfrSyncCard(props) {
+    var _busy = qt.useState(false), busy = _busy[0], setBusy = _busy[1];
+    var _result = qt.useState(null), result = _result[0], setResult = _result[1];
+    var rows = (Array.isArray(props.records) ? props.records : []).filter(function (r) {
+      var d = String(r && r.date || '').slice(0, 10);
+      return /^\d{4}-\d{2}-\d{2}$/.test(d) && d < '2026-12-15';
+    });
+    var run = function () {
+      if (busy) return;
+      setBusy(true);
+      var task = props.preview ? qaPreviewBackfill(rows) :
+        (window.__DFR_SHEET_SYNC && window.__DFR_SHEET_SYNC.backfill
+          ? window.__DFR_SHEET_SYNC.backfill(rows)
+          : Promise.resolve({ total: rows.length, sent: 0, skipped: 0, failed: rows.length }));
+      Promise.resolve(task).then(setResult).catch(function () {
+        setResult({ total: rows.length, sent: 0, skipped: 0, failed: rows.length });
+      }).then(function () { setBusy(false); });
+    };
+    var title = props.preview ? 'Google Sheet sync · QA preview' : 'Google Sheet sync · test only';
+    var note = props.preview
+      ? 'Four sample reports only. This preview does not read Firestore or contact a sheet.'
+      : 'Test mirror only. No work sheet is connected in this build.';
+    return (0, h.jsxs)('section', { className: 'sr-sec sr-green', style: { margin: '12px 0' }, children: [
+      (0, h.jsx)('h3', { className: 'sr-h', children: title }),
+      (0, h.jsxs)('div', { className: 'sr-body', children: [
+        (0, h.jsx)('p', { className: 'sr-note', children: props.preview ? 'Sample records use synthetic IDs. The duplicate log is local to this browser.' : 'Uses each Firestore docId. This test build only tracks IDs locally; it does not check or write the work sheet.' }),
+        (0, h.jsxs)('p', { className: 'sr-note', style: { fontWeight: 600 }, children: [rows.length, ' ', rows.length === 1 ? 'report' : 'reports', ' in this ', props.preview ? 'sample' : 'test', ' list'] }),
+        (0, h.jsx)('button', { type: 'button', onClick: run, disabled: busy, style: { width: '100%', minHeight: 46, border: 0, borderRadius: 12, background: '#1d5d3d', color: '#fff', font: 'inherit', fontWeight: 700, cursor: busy ? 'wait' : 'pointer' }, children: busy ? 'Running test…' : (props.preview ? 'Run local simulation' : 'Run test sync') }),
+        result ? (0, h.jsxs)('div', { role: 'status', style: { display: 'grid', gridTemplateColumns: 'repeat(3,minmax(0,1fr))', gap: 8, marginTop: 12, textAlign: 'center' }, children: [
+          (0, h.jsxs)('div', { style: { padding: 8, borderRadius: 10, background: '#edf5ef' }, children: [(0, h.jsx)('b', { children: result.sent }), (0, h.jsx)('div', { className: 'sr-note', children: props.preview ? 'Simulated sent' : 'Test sent' })] }),
+          (0, h.jsxs)('div', { style: { padding: 8, borderRadius: 10, background: '#f4f1e8' }, children: [(0, h.jsx)('b', { children: result.skipped }), (0, h.jsx)('div', { className: 'sr-note', children: 'Skipped · local ID log' })] }),
+          (0, h.jsxs)('div', { style: { padding: 8, borderRadius: 10, background: '#fbebea' }, children: [(0, h.jsx)('b', { children: result.failed }), (0, h.jsx)('div', { className: 'sr-note', children: 'Failed' })] }),
+        ] }) : (0, h.jsx)('p', { className: 'sr-note', style: { marginTop: 10 }, children: 'Sent — · Skipped — · Failed —' }),
+        (0, h.jsx)('p', { className: 'sr-note', style: { marginTop: 10, fontWeight: 600 }, children: note }),
+      ] }),
+    ] });
+  }
+
+  function DfrQAPreview() {
+    var sample = [
+      { docId: 'qa-sample-12-line1-night', date: '2026-12-12', product: 'Sample report A' },
+      { docId: 'qa-sample-13-line2-morning', date: '2026-12-13', product: 'Sample report B' },
+      { docId: 'qa-sample-14-line1-night', date: '2026-12-14', product: 'Sample report C' },
+      { docId: 'qa-sample-14-line2-morning', date: '2026-12-14', product: 'Sample report D' },
+    ];
+    return (0, h.jsxs)('main', { style: { boxSizing: 'border-box', width: '100%', maxWidth: 480, margin: '0 auto', padding: '16px 14px 28px', color: 'var(--ds-ink,#251f21)', fontFamily: 'system-ui,-apple-system,sans-serif' }, children: [
+      (0, h.jsx)('header', { style: { padding: '8px 2px 14px' }, children: (0, h.jsx)('h1', { style: { margin: 0, fontSize: 24 }, children: 'Daily Report' }) }),
+      (0, h.jsxs)('nav', { className: 'sr-tabs', 'aria-label': 'QA preview navigation', children: ['Enter data', 'Report', 'Saved', 'Lists'].map(function (label) { return (0, h.jsx)('span', { className: label === 'Lists' ? 'sr-tab is-on' : 'sr-tab', style: { display: 'inline-flex', alignItems: 'center' }, children: label }, label); }) }),
+      (0, h.jsx)('h2', { style: { margin: '16px 2px 4px', fontSize: 22 }, children: 'Lists' }),
+      (0, h.jsx)('p', { className: 'sr-note', style: { margin: '0 2px 10px' }, children: 'Admin control · local QA preview only' }),
+      (0, h.jsx)(DfrSyncCard, { records: sample, preview: true }),
+      (0, h.jsxs)('section', { className: 'sr-sec', children: [
+        (0, h.jsx)('h3', { className: 'sr-h', children: 'Save error message · example only' }),
+        (0, h.jsxs)('div', { className: 'sr-body', children: [
+          (0, h.jsx)('p', { style: { margin: 0, color: '#9b2020', fontWeight: 700, fontSize: 14 }, children: dfrSaveErrorText({ code: 'PERMISSION_DENIED', status: 403 }) }),
+          (0, h.jsx)('p', { className: 'sr-note', children: 'Sample error shape only. No save request was sent.' }),
+        ] }),
+      ] }),
+      (0, h.jsx)('p', { className: 'sr-note', style: { textAlign: 'center', marginTop: 12, fontWeight: 700 }, children: 'QA PREVIEW ONLY · no /admins permission, Firestore write, or work-sheet write' }),
+    ] });
+  }
+
   function $1() {
     let [t, l, e] = fc("dfrtest.shiftreport.draft.v1", vn()),
       a = bu({ ...vn(), ...t, day: "", iqf: { ...vn().iqf, ...(t && t.iqf ? t.iqf : {}) } }),
@@ -2410,11 +2516,9 @@ Error generating stack: `+a.message+`
             window.__DFR_CLOUD
               .save({ ...rc, docId: rid })
               .then(() => {
-                (E("Save done."), window.__DFR_CLOUD.refresh());
+                (E("Save done."), window.__DFR_CLOUD.refresh(), setEdk(""), setEdkRec(null));
               })
-              .catch(() => E("No internet. The change was not saved.")),
-            setEdk(""),
-            setEdkRec(null));
+              .catch((err) => E(dfrSaveErrorText(err))));
           return;
         }
         let ft = [{ ...aS, savedAt: eD, deviceId: dvx, engineer: engName || aS.engineer || "", uid: (window.__DFR_CLOUD && window.__DFR_CLOUD.uid && window.__DFR_CLOUD.uid()) || aS.uid || "" }, ...n.filter((It) => It.savedAt !== eD && !(It.date === aS.date && It.shift === aS.shift && It.line === aS.line))];
@@ -2596,6 +2700,7 @@ Error generating stack: `+a.message+`
                 ],
               }),
                             (0, h.jsx)("p", { className: "sr-note", children: "One choice per line. These become the suggestions in the form. You can still type something else there. The starting items are only examples from one report." }),
+                (0, h.jsx)(DfrSyncCard, { records: cl, preview: false }),
               Object.keys(bs).map((q) =>
                 (0, h.jsxs)(
                   "label",
@@ -2697,7 +2802,9 @@ Error generating stack: `+a.message+`
     });
   }
   var lm = Ll(sa());
-  (0, tm.createRoot)(document.getElementById("root")).render((0, lm.jsx)($1, {}));
+  (0, tm.createRoot)(document.getElementById("root")).render(
+    window.__DFR_QA_ADMIN_PREVIEW ? (0, lm.jsx)(DfrQAPreview, {}) : (0, lm.jsx)($1, {})
+  );
 })();
 /*! Bundled license information:
 
@@ -2929,7 +3036,12 @@ react/cjs/react-jsx-runtime.production.js:
       });
     });
   }
-  function fail(status, msg) { var e = new Error(msg); e.status = status; return e; }
+  function fail(status, msg, code) {
+    var e = new Error(msg || 'write failed');
+    e.status = status;
+    e.code = code || (status ? 'HTTP_' + status : 'UNKNOWN_ERROR');
+    return e;
+  }
   var NAMEKEY = 'dfrtest.shiftreport.name.v1';
   function currentName() {
     try {
@@ -3004,11 +3116,16 @@ react/cjs/react-jsx-runtime.production.js:
     if (!AUTH || !AUTH.uid) return ensureAuth().then(function () { return write(rec); });
     return dfrFetch(BASE + '/' + encodeURIComponent(id) + QK, {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(toDoc(rec))
-    }).then(function (r) { return r.json().then(function (j) { return { s: r.status, j: j }; }); })
-      .then(function (res) {
-        if (res.j && res.j.error) throw fail(res.s, res.j.error.message || 'write failed');
-        return true;
-      });
+    }).then(function (r) {
+      return r.json().then(function (j) { return { s: r.status, j: j, parsed: true }; })
+        .catch(function () { return { s: r.status, j: {}, parsed: false }; });
+    }).then(function (res) {
+      var apiError = res.j && res.j.error;
+      if (apiError) throw fail(res.s, apiError.message || 'write failed', apiError.status || ('HTTP_' + res.s));
+      if (!res.parsed) throw fail(res.s, 'The server returned an unreadable response', 'INVALID_SERVER_RESPONSE');
+      if (res.s < 200 || res.s >= 300) throw fail(res.s, 'write failed', 'HTTP_' + res.s);
+      return true;
+    });
   }
   function remove(id) {
     return dfrFetch(BASE + '/' + encodeURIComponent(id) + QK, { method: 'DELETE' })
@@ -3325,6 +3442,7 @@ react/cjs/react-jsx-runtime.production.js:
 </script>
 <script id="dfr-sheet-mirror">
 (function () {
+  if (window.__DFR_QA_ADMIN_PREVIEW) return;
   var HIST = 'dfrtest.shiftreport.history.v1';
   var PEND = 'dfrtest.shiftreport.sheet.pending.v1';
   var SENT = 'dfrtest.shiftreport.sheet.sent.v1';
@@ -3335,8 +3453,14 @@ react/cjs/react-jsx-runtime.production.js:
   function recKey(r) { return [r.date || '', r.shift || '', r.line || '', r.savedAt || ''].join('#'); }
 
   function docId(rec) {
-    var id = (rec.deviceId || '') + '_' + (rec.savedAt || '');
+    var id = rec && rec.docId ? String(rec.docId) : String((rec && rec.deviceId) || '') + '_' + String((rec && rec.savedAt) || '');
     return id.replace(/[^0-9A-Za-z_.:-]/g, '');
+  }
+
+  var BACKFILL_SENT = 'dfrtest.shiftreport.sheet.backfill.sentids.v1';
+  function isBeforeCutoff(rec) {
+    var d = String(rec && rec.date || '').slice(0, 10);
+    return /^\d{4}-\d{2}-\d{2}$/.test(d) && d < '2026-12-15';
   }
 
   function sheetDiagnostic(res) {
@@ -3370,6 +3494,7 @@ react/cjs/react-jsx-runtime.production.js:
 
   // Test only: no network request or spreadsheet writes.
   function post(rec) {
+    // TEST ONLY: never contacts Apps Script or the work sheet.
     var mode = new URL(location.href).searchParams.get('sheet_fixture');
     return Promise.resolve(mode === 'reject' ? {ok:false,error:'AUTH_CHECK_FAILED', stage:'IDENTITY_LOOKUP', reason:'URLFETCH_EXCEPTION'} : {ok:true});
   }
@@ -3402,6 +3527,35 @@ react/cjs/react-jsx-runtime.production.js:
     q.push(rec);
     put(PEND, q.slice(-50));
   }
+
+  function backfill(records) {
+    var rows = (Array.isArray(records) ? records : []).filter(isBeforeCutoff);
+    var sentIds = load(BACKFILL_SENT, []);
+    if (!Array.isArray(sentIds)) sentIds = [];
+    var result = { total: rows.length, sent: 0, skipped: 0, failed: 0 };
+    var chain = Promise.resolve();
+    rows.forEach(function (rec) {
+      chain = chain.then(function () {
+        var id = docId(rec);
+        if (!id) { result.failed++; return; }
+        if (sentIds.indexOf(id) >= 0) { result.skipped++; return; }
+        return post(rec).then(function (res) {
+          if (res && res.ok) {
+            if (sentIds.indexOf(id) < 0) sentIds.push(id);
+            result.sent++;
+          } else {
+            result.failed++;
+          }
+          put(BACKFILL_SENT, sentIds.slice(-500));
+        }).catch(function () { result.failed++; });
+      });
+    });
+    return chain.then(function () {
+      put(BACKFILL_SENT, sentIds.slice(-500));
+      return result;
+    });
+  }
+  window.__DFR_SHEET_SYNC = { backfill: backfill, isBeforeCutoff: isBeforeCutoff, docId: docId };
 
   var orig = localStorage.setItem.bind(localStorage);
   localStorage.setItem = function (k, v) {
